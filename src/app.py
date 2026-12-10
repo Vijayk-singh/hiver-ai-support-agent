@@ -262,6 +262,16 @@ HTML_TEMPLATE = """
             <div id="historicalCasesContainer" class="space-y-3"></div>
           </div>
 
+          <!-- Recent support cases and human review -->
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="text-sm font-bold uppercase tracking-wider text-slate-400">Recent Support Cases</h3>
+              <button id="refreshCasesBtn" type="button" class="text-xs text-amber-400 hover:underline">Refresh</button>
+            </div>
+            <p id="caseHistoryMessage" class="text-xs text-slate-500 mb-3">Processed inquiries are saved locally for review.</p>
+            <div id="recentCasesContainer" class="space-y-3"></div>
+          </div>
+
           <!-- Card 4: Baseline Comparison -->
           <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
             <h3 class="text-sm font-bold uppercase tracking-wider text-slate-400 mb-4">Baseline Model Comparisons</h3>
@@ -448,6 +458,94 @@ HTML_TEMPLATE = """
       document.getElementById('cannedBaselineText').textContent = res.trivial_baseline_reply;
       document.getElementById('retrievalBaselineText').textContent = res.retrieval_baseline_reply;
     }
+
+    async function loadRecentCases() {
+      const container = document.getElementById('recentCasesContainer');
+      const message = document.getElementById('caseHistoryMessage');
+      if (!container || !message) return;
+
+      message.textContent = 'Loading recent cases...';
+      container.replaceChildren();
+
+      try {
+        const response = await fetch('/api/cases?limit=8');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not load case history.');
+
+        if (!data.cases.length) {
+          message.textContent = 'No saved cases yet. Process an inquiry to create the first case.';
+          return;
+        }
+
+        message.textContent = 'Review an AI-assisted decision and record the outcome.';
+        data.cases.forEach((item) => {
+          const card = document.createElement('div');
+          card.className = 'rounded-xl border border-slate-800 bg-slate-950 p-3 space-y-2';
+
+          const heading = document.createElement('div');
+          heading.className = 'flex items-center justify-between gap-2 text-xs';
+          const title = document.createElement('strong');
+          title.className = 'text-slate-200';
+          title.textContent = 'Case #' + item.case_id + ' · ' + (item.primary_intent || 'Unclassified');
+          const decision = document.createElement('span');
+          decision.className = item.decision === 'ESCALATE' ? 'text-rose-400' : 'text-emerald-400';
+          decision.textContent = item.decision;
+          heading.append(title, decision);
+
+          const preview = document.createElement('p');
+          preview.className = 'text-xs text-slate-400 leading-relaxed';
+          preview.textContent = item.customer_text;
+
+          const status = document.createElement('p');
+          status.className = 'text-xs text-slate-500';
+          status.textContent = 'Risk: ' + (item.risk_level || 'N/A') +
+            ' · Priority: ' + (item.priority || 'N/A') +
+            ' · Latest review: ' + (item.latest_feedback || 'Not reviewed');
+
+          const actions = document.createElement('div');
+          actions.className = 'flex flex-wrap gap-2';
+
+          [
+            ['CORRECT', 'Decision correct'],
+            ['INCORRECT', 'Decision incorrect'],
+            ['NEEDS_HUMAN', 'Needs human']
+          ].forEach(([outcome, label]) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:border-amber-500 hover:text-amber-300';
+            button.textContent = label;
+            button.addEventListener('click', async () => {
+              button.disabled = true;
+              try {
+                const feedbackResponse = await fetch('/api/cases/' + item.case_id + '/feedback', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    outcome,
+                    reviewer: 'demo-reviewer'
+                  })
+                });
+                const feedbackData = await feedbackResponse.json();
+                if (!feedbackResponse.ok) throw new Error(feedbackData.error || 'Could not save feedback.');
+                await loadRecentCases();
+              } catch (error) {
+                message.textContent = 'Feedback error: ' + error.message;
+                button.disabled = false;
+              }
+            });
+            actions.appendChild(button);
+          });
+
+          card.append(heading, preview, status, actions);
+          container.appendChild(card);
+        });
+      } catch (error) {
+        message.textContent = 'Case history unavailable: ' + error.message;
+      }
+    }
+
+    document.getElementById('refreshCasesBtn')?.addEventListener('click', loadRecentCases);
+    loadRecentCases();
   </script>
 </body>
 </html>
