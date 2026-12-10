@@ -17,6 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.agent import AmazonSupportAgent
+from src.storage import save_case, list_recent_cases, record_feedback
 
 app = Flask(__name__)
 
@@ -458,13 +459,82 @@ def index():
 
 @app.route("/api/process", methods=["POST"])
 def process():
-    data = request.get_json() or {}
-    text = data.get("text", "").strip()
-    if not text:
-        return jsonify({"error": "No query text provided"}), 400
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
 
-    result = agent.process_message(text)
-    return jsonify(result.model_dump())
+    customer_text = data.get("text")
+    if not isinstance(customer_text, str):
+        return jsonify({"error": "'text' must be a string."}), 400
+
+    customer_text = customer_text.strip()
+    if not customer_text:
+        return jsonify({"error": "No query text provided."}), 400
+    if len(customer_text) > 10000:
+        return jsonify({"error": "Message is too long (maximum 10000 characters)."}), 413
+
+    result = agent.process_message(customer_text)
+    payload = result.model_dump()
+
+    # Keep inference available even if local persistence is unavailable.
+    try:
+        payload["case_id"] = save_case(payload)
+        payload["history_saved"] = True
+    except Exception:
+        app.logger.exception("Could not save support case; returning inference result.")
+        payload["case_id"] = None
+        payload["history_saved"] = False
+
+    return jsonify(payload)
+
+
+@app.route("/api/cases", methods=["GET"])
+def cases():
+    """Return recent support cases for the operations queue."""
+    try:
+        limit = request.args.get("limit", default=20, type=int)
+        return jsonify({"cases": list_recent_cases(limit=limit)})
+    except (TypeError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception:
+        app.logger.exception("Could not load support case history.")
+        return jsonify({"error": "Could not load support case history."}), 500
+
+
+@app.route("/api/cases/<int:case_id>/feedback", methods=["POST"])
+def case_feedback(case_id):
+    """Record an analyst's assessment of an AI-assisted support decision."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
+
+    outcome = data.get("outcome")
+    reviewer = data.get("reviewer", "demo-reviewer")
+    notes = data.get("notes", "")
+
+    if not isinstance(outcome, str):
+        return jsonify({"error": "'outcome' must be a string."}), 400
+    if not isinstance(reviewer, str) or not isinstance(notes, str):
+        return jsonify({"error": "'reviewer' and 'notes' must be strings."}), 400
+
+    try:
+        feedback_id = record_feedback(
+            case_id=case_id,
+            outcome=outcome.upper(),
+            reviewer=reviewer,
+            notes=notes,
+        )
+        return jsonify({
+            "feedback_id": feedback_id,
+            "case_id": case_id,
+            "outcome": outcome.upper(),
+            "message": "Feedback recorded."
+        }), 201
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception:
+        app.logger.exception("Could not record reviewer feedback.")
+        return jsonify({"error": "Could not record reviewer feedback."}), 500
 
 @app.route("/report")
 def report():
