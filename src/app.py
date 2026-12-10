@@ -1,494 +1,378 @@
-"""Web Application for Amazon AI Support Agent.
+"""Focused web app for human-vs-AI customer comment triage.
 
-Provides an interactive user interface to:
-1. Enter customer support inquiries.
-2. Define the problem (classify primary & secondary intents).
-3. Decide whether the message is AUTO-HANDLED by system or ESCALATED to human (with stated reason).
-4. Draft grounded reply based on historical brand resolutions, comparing against baselines.
+The classifier is trained locally from data/golden_evaluation_set.csv. No LLM
+API is called for the binary routing decision.
 """
+
+from __future__ import annotations
 
 import os
 import sys
 from pathlib import Path
-from flask import Flask, render_template_string, request, jsonify
+
+from flask import Flask, jsonify, render_template_string, request
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.agent import AmazonSupportAgent
+from src.golden_case_triage import GoldenCaseTriage
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
 
-# Initialize agent once on startup
-print("Initializing Amazon AI Support Agent for Web UI...")
-agent = AmazonSupportAgent()
-print("Agent initialized and ready to serve requests.")
+print("Loading curated customer-comment benchmark...")
+triage_model = GoldenCaseTriage()
+print(
+    f"Triage model ready: {len(triage_model.texts)} curated comments "
+    f"({triage_model.label_counts[ 'AI_HANDLE' ]} AI-handle, "
+    f"{triage_model.label_counts[ 'HUMAN_HANDLE' ]} human-handle)."
+)
 
 HTML_TEMPLATE = """
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Amazon AI Support Agent — Live Dashboard</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Customer Comment Triage</title>
   <style>
-    body { font-family: 'Plus Jakarta Sans', sans-serif; }
-    code, pre { font-family: 'JetBrains Mono', monospace; }
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120; --panel: #111c2e; --panel2: #0d1728;
+      --line: #24344d; --text: #e6edf7; --muted: #91a1b8;
+      --blue: #60a5fa; --green: #34d399; --red: #fb7185; --amber: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: radial-gradient(circle at 10% 0%, #172943 0, var(--bg) 42%);
+      color: var(--text); font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 34px 22px 60px; }
+    header { display:flex; justify-content:space-between; align-items:center; gap:20px; margin-bottom:34px; }
+    .brand { display:flex; align-items:center; gap:13px; }
+    .logo { width:42px; height:42px; border-radius:13px; display:grid; place-items:center;
+      background:#1d3555; color:#93c5fd; font-weight:900; font-size:19px; border:1px solid #345276; }
+    h1 { font-size:18px; margin:0; letter-spacing:-.02em; }
+    .subtitle { color:var(--muted); font-size:12px; margin-top:4px; }
+    .status { color:#86efac; background:#0d2a25; border:1px solid #1d5549; padding:8px 12px;
+      border-radius:30px; font-size:11px; white-space:nowrap; }
+    .hero { max-width:780px; margin-bottom:26px; }
+    .eyebrow { text-transform:uppercase; letter-spacing:.14em; font-size:10px; color:var(--blue); font-weight:800; }
+    h2 { font-size:34px; letter-spacing:-.045em; margin:9px 0 10px; line-height:1.12; }
+    .hero p { color:var(--muted); font-size:14px; line-height:1.7; margin:0; }
+    .grid { display:grid; grid-template-columns:minmax(0, .92fr) minmax(0, 1.08fr); gap:18px; align-items:start; }
+    .panel { background:rgba(17,28,46,.94); border:1px solid var(--line); border-radius:18px; padding:22px; box-shadow:0 18px 48px rgba(0,0,0,.18); }
+    .panel h3 { margin:0 0 7px; font-size:14px; }
+    .help { color:var(--muted); font-size:12px; line-height:1.6; margin:0 0 17px; }
+    textarea { width:100%; min-height:178px; background:#091323; color:var(--text); border:1px solid #2a3d59;
+      border-radius:12px; padding:14px; outline:none; resize:vertical; font:13px/1.65 inherit; }
+    textarea:focus { border-color:#60a5fa; box-shadow:0 0 0 3px rgba(96,165,250,.12); }
+    .counter { display:flex; justify-content:space-between; color:#71839d; font-size:10px; margin:7px 1px 15px; }
+    button { cursor:pointer; }
+    .primary { width:100%; border:0; border-radius:11px; padding:13px 16px; color:#07111f; font-weight:800;
+      background:linear-gradient(100deg,#93c5fd,#60a5fa); transition:filter .15s, transform .15s; }
+    .primary:hover { filter:brightness(1.08); transform:translateY(-1px); }
+    .primary:disabled { opacity:.55; cursor:wait; transform:none; }
+    .samples { display:flex; flex-wrap:wrap; gap:7px; margin-top:18px; }
+    .sample { border:1px solid #2a3b55; background:#0c1728; color:#b7c5d9; border-radius:30px; padding:7px 10px; font-size:10px; }
+    .sample:hover { border-color:#649bda; color:#fff; }
+    .placeholder { min-height:440px; display:flex; flex-direction:column; align-items:center; justify-content:center;
+      text-align:center; color:var(--muted); }
+    .placeholder-icon { width:58px; height:58px; display:grid; place-items:center; border-radius:17px; background:#1b2a40; font-size:25px; margin-bottom:15px; }
+    .placeholder strong { color:#dce7f7; font-size:14px; }
+    .placeholder p { max-width:350px; font-size:12px; line-height:1.7; }
+    .hidden { display:none !important; }
+    .result-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; }
+    .decision { border-radius:13px; padding:15px; border:1px solid var(--line); background:#0a1424; }
+    .decision.human { border-color:#7f3046; background:rgba(94,25,47,.22); }
+    .decision.ai { border-color:#1d6652; background:rgba(11,75,57,.22); }
+    .decision-label { display:flex; align-items:center; gap:10px; font-size:18px; font-weight:900; letter-spacing:-.02em; }
+    .decision.human .decision-label { color:#fda4af; }
+    .decision.ai .decision-label { color:#6ee7b7; }
+    .decision-reason { margin:10px 0 0; color:#c3d0e1; font-size:12px; line-height:1.65; }
+    .metrics { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:13px; }
+    .metric { background:#0b1627; border:1px solid #24344c; padding:12px; border-radius:11px; }
+    .metric b { display:block; font-size:19px; color:#e5edf8; }
+    .metric span { display:block; font-size:10px; color:var(--muted); margin-top:4px; }
+    .section-title { display:flex; justify-content:space-between; gap:10px; align-items:center; margin:22px 0 10px; }
+    .section-title h4 { margin:0; font-size:12px; }
+    .muted { color:var(--muted); font-size:10px; }
+    .matched { display:flex; flex-direction:column; gap:8px; }
+    .case { border:1px solid #263750; background:#0b1627; border-radius:11px; padding:12px; }
+    .case-head { display:flex; justify-content:space-between; gap:10px; align-items:center; margin-bottom:7px; }
+    .case-id { color:#93c5fd; font-size:10px; font-weight:700; }
+    .case-label { font-size:9px; border-radius:20px; padding:4px 7px; font-weight:800; }
+    .case-label.human { color:#fda4af; background:#482130; }
+    .case-label.ai { color:#6ee7b7; background:#12372e; }
+    .case-text { color:#c4cfde; font-size:11px; line-height:1.6; margin:0; }
+    .case-sim { color:#7f91aa; font-size:9px; margin-top:7px; }
+    .notice { margin-top:15px; padding:10px 12px; border-radius:10px; background:#101e31; color:#91a1b8; font-size:10px; line-height:1.6; }
+    .benchmark { margin-top:18px; }
+    .benchmark-top { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; }
+    .benchmark-top h4 { margin:0; font-size:12px; }
+    .benchmark-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:7px; }
+    .benchmark-item { background:#0b1627; border:1px solid #24344c; border-radius:10px; padding:10px; }
+    .benchmark-item b { display:block; font-size:16px; color:#dce8f8; }
+    .benchmark-item span { display:block; color:var(--muted); font-size:9px; margin-top:4px; }
+    .benchmark-foot { color:#70829c; font-size:9px; line-height:1.5; margin:10px 0 0; }
+    .error { color:#fda4af; font-size:11px; margin-top:10px; }
+    footer { color:#697c96; text-align:center; font-size:10px; margin-top:30px; }
+    @media(max-width:850px) { .grid { grid-template-columns:1fr; } .placeholder { min-height:240px; } }
+    @media(max-width:520px) { .wrap { padding:22px 14px 40px; } header { align-items:flex-start; } .status { white-space:normal; text-align:center; max-width:125px; } h2 { font-size:28px; } .panel { padding:17px; } .benchmark-grid { grid-template-columns:repeat(2,1fr); } .metrics { grid-template-columns:1fr 1fr 1fr; } }
   </style>
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen antialiased flex flex-col">
-
-  <!-- Header -->
-  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-50">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-      <div class="flex items-center space-x-3">
-        <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-600 flex items-center justify-center font-black text-xl text-slate-950 shadow-lg shadow-orange-500/20">
-          a
-        </div>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo">CT</div>
         <div>
-          <h1 class="text-base font-bold tracking-tight text-white flex items-center gap-2">
-            Amazon Customer Support AI Agent
-            <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">@AmazonHelp</span>
-          </h1>
-          <p class="text-xs text-slate-400">Hiver SDE Intern Take-Home System</p>
+          <h1>Customer Comment Triage</h1>
+          <div class="subtitle">Human review vs AI handling · Curated-case classifier</div>
         </div>
       </div>
-      <div class="flex items-center space-x-3 text-xs">
-        <span class="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          Knowledge Base Active (15,000 pairs)
-        </span>
+      <div class="status">● Local model ready · No LLM call</div>
+    </header>
+
+    <section class="hero">
+      <div class="eyebrow">Support operations · decision support</div>
+      <h2>Should this comment go to a person or an AI agent?</h2>
+      <p>Paste a new customer comment. The classifier compares it with the 150 manually labelled benchmark cases, estimates escalation risk, and shows the closest examples behind its recommendation.</p>
+    </section>
+
+    <main class="grid">
+      <section class="panel">
+        <h3>New customer comment</h3>
+        <p class="help">Paste the message exactly as received. The app uses a local model trained on the curated benchmark and does not send comments to an external AI provider.</p>
+        <form id="triageForm">
+          <textarea id="commentText" maxlength="5000" placeholder="Example: My order shows delivered, but I never received the package. Can someone investigate?" required></textarea>
+          <div class="counter"><span>Maximum 5,000 characters</span><span id="charCount">0 / 5,000</span></div>
+          <button class="primary" id="submitBtn" type="submit">Classify comment →</button>
+          <div id="errorBox" class="error hidden" role="alert"></div>
+        </form>
+        <div class="section-title"><h4>Try an example</h4><span class="muted">Click to load</span></div>
+        <div class="samples">
+          <button class="sample" type="button" data-text="My package is marked delivered, but I never received it.">📦 Not received</button>
+          <button class="sample" type="button" data-text="Someone has accessed my account and is purchasing gift cards without my permission.">🔐 Account compromised</button>
+          <button class="sample" type="button" data-text="How can I check the estimated delivery date for my order?">🚚 Tracking question</button>
+          <button class="sample" type="button" data-text="I was charged twice for the same order and need the extra payment returned.">💳 Double charge</button>
+          <button class="sample" type="button" data-text="The item I received is a different size from the one I ordered.">📦 Wrong item</button>
+          <button class="sample" type="button" data-text="Thank you for resolving my question so quickly.">🙂 Thank you</button>
+        </div>
+        <div class="notice">Safety behavior: urgent, account-security, payment-dispute, delivery non-receipt and low-similarity comments are routed to a human. Treat this as decision support, not unattended production automation.</div>
+      </section>
+
+      <section class="panel">
+        <div id="placeholder" class="placeholder">
+          <div class="placeholder-icon">⌁</div>
+          <strong>Waiting for a comment</strong>
+          <p>Submit a customer comment to see the recommended route, model score and the most similar curated examples.</p>
+        </div>
+
+        <div id="resultView" class="hidden">
+          <div class="result-head">
+            <div>
+              <div class="eyebrow">Triage result</div>
+              <h3 style="font-size:15px;margin:5px 0 0">Recommended handling route</h3>
+            </div>
+            <span class="muted" id="benchmarkSize"></span>
+          </div>
+          <div id="decisionCard" class="decision">
+            <div class="decision-label"><span id="decisionIcon"></span><span id="decisionText"></span></div>
+            <p class="decision-reason" id="decisionReason"></p>
+          </div>
+
+          <div class="metrics">
+            <div class="metric"><b id="humanScore">—</b><span>Human-risk model score</span></div>
+            <div class="metric"><b id="nearestSimilarity">—</b><span>Nearest-case similarity</span></div>
+            <div class="metric"><b id="neighborVote">—</b><span>Human share of top matches</span></div>
+          </div>
+
+          <div class="section-title">
+            <h4>Closest curated cases</h4>
+            <span class="muted">Grounding evidence</span>
+          </div>
+          <div id="matchedCases" class="matched"></div>
+          <div class="notice" id="policyNote"></div>
+        </div>
+      </section>
+    </main>
+
+    <section class="panel benchmark">
+      <div class="benchmark-top">
+        <div>
+          <h4>Benchmark validation</h4>
+          <div class="muted" style="margin-top:4px">Out-of-fold evaluation · predictions made by models that did not train on each evaluated row</div>
+        </div>
+        <span class="muted">{{ benchmark_size }} curated cases</span>
       </div>
-    </div>
-  </header>
-
-  <!-- Main Content -->
-  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
-
-      <!-- Left Column: Input & Presets -->
-      <div class="lg:col-span-5 space-y-6">
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl shadow-black/40">
-          <div class="flex items-center justify-between mb-4">
-            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-400">Customer Tweet Inquiry</h2>
-            <span class="text-xs text-slate-500">Live Inference</span>
-          </div>
-
-          <form id="inquiryForm" class="space-y-4">
-            <div class="relative">
-              <textarea
-                id="customerText"
-                rows="5"
-                placeholder="Enter customer tweet inquiry here... (e.g. 'My package says delivered but I never received it! Where is my stuff?')"
-                class="w-full bg-slate-950 border border-slate-800 rounded-xl p-4 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent resize-none leading-relaxed"
-                required
-              ></textarea>
-            </div>
-
-            <button
-              type="submit"
-              id="submitBtn"
-              class="w-full bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-bold py-3 px-6 rounded-xl shadow-lg shadow-orange-500/25 transition duration-200 flex items-center justify-center space-x-2"
-            >
-              <span id="btnText">Process Inquiry</span>
-              <svg id="btnSpinner" class="hidden animate-spin h-5 w-5 text-slate-950" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
-              </svg>
-            </button>
-          </form>
-
-          <!-- Quick Sample Queries -->
-          <div class="mt-6 pt-6 border-t border-slate-800">
-            <p class="text-xs font-semibold text-slate-400 mb-3">Try 9-Intent Human-Curated Scenarios:</p>
-            <div class="flex flex-wrap gap-2">
-              <button class="preset-btn text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 py-1.5 px-3 rounded-lg border border-slate-700/60 transition" data-text="Any update regarding my order... Not delivered but shown as delivered">
-                📦 Order Not Delivered
-              </button>
-              <button class="preset-btn text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 py-1.5 px-3 rounded-lg border border-slate-700/60 transition" data-text="The original date was 22-23 November, but since it didn't arrive I went online and it changed to today (24th) by 20:00. When is arrival?">
-                ⏳ Delivery Delayed
-              </button>
-              <button class="preset-btn text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 py-1.5 px-3 rounded-lg border border-slate-700/60 transition" data-text="I ordered a 6x8 cheese grater and received a tiny miniature one instead. Look what I ordered and what I received!">
-                🔍 Product Discrepancy
-              </button>
-              <button class="preset-btn text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 py-1.5 px-3 rounded-lg border border-slate-700/60 transition" data-text="For my return amazon has issued refund amount on 29th oct 2017 but this is still not credited into my bank account.">
-                💸 Return / Refund Request
-              </button>
-              <button class="preset-btn text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 py-1.5 px-3 rounded-lg border border-slate-700/60 transition" data-text="Someone has hacked my account and is buying £100s worth of gift vouchers, cannot log in please help!">
-                🔐 Account Security Issue
-              </button>
-              <button class="preset-btn text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 py-1.5 px-3 rounded-lg border border-slate-700/60 transition" data-text="Rather than resolving issues, it seems like your reps would rather hang up than correct problems. Worst customer service team ever!">
-                😤 Customer Service Complaint
-              </button>
-              <button class="preset-btn text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 py-1.5 px-3 rounded-lg border border-slate-700/60 transition" data-text="Tried loading money in Amazon Pay twice, Your app and webpage shows success message but money doesn't get loaded #AmazonPay">
-                💳 Payment / Amazon Pay Issue
-              </button>
-              <button class="preset-btn text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 py-1.5 px-3 rounded-lg border border-slate-700/60 transition" data-text="Help order number I wish to cancel ORDER # D01-3970700-6742663. Inadvertently ordered. Thanx">
-                🚫 Cancellation Request
-              </button>
-              <button class="preset-btn text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 py-1.5 px-3 rounded-lg border border-slate-700/60 transition" data-text="Can you tell me when this will be delivered. It is order [ORDER_ID] shipment 2, tracking ID Q36002316913">
-                📍 General Enquiry & Tracking
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Metric Card Banner -->
-        <div class="bg-slate-900/60 border border-slate-800/80 rounded-2xl p-5 text-xs text-slate-400 space-y-2">
-          <div class="flex items-center justify-between text-slate-300 font-semibold">
-            <span>Human-Curated Golden Benchmark (N = 150)</span>
-            <a href="/report" class="text-amber-400 hover:underline">View Full Report</a>
-          </div>
-          <div class="grid grid-cols-3 gap-2 pt-2 text-center">
-            <div class="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-              <div class="text-slate-500">Intent Acc.</div>
-              <div class="text-emerald-400 font-bold text-sm">99.3%</div>
-            </div>
-            <div class="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-              <div class="text-slate-500">Dangerous Misses</div>
-              <div class="text-emerald-400 font-bold text-sm">0.0%</div>
-            </div>
-            <div class="bg-slate-950 p-2.5 rounded-lg border border-slate-800">
-              <div class="text-slate-500">Rubric Score</div>
-              <div class="text-amber-400 font-bold text-sm">4.55 / 5.0</div>
-            </div>
-          </div>
-        </div>
+      <div class="benchmark-grid">
+        <div class="benchmark-item"><b>{{ metrics.accuracy_pct }}</b><span>Decision accuracy</span></div>
+        <div class="benchmark-item"><b>{{ metrics.human_recall_pct }}</b><span>Human-case recall</span></div>
+        <div class="benchmark-item"><b>{{ metrics.dangerous_miss_pct }}</b><span>Dangerous auto-handle rate</span></div>
+        <div class="benchmark-item"><b>{{ metrics.human_f1_pct }}</b><span>Human-route F1</span></div>
       </div>
+      <p class="benchmark-foot">{{ metrics.evaluation_method }}. These are internal validation results on the curated dataset, not an independent production test. Threshold and safety rules are product choices and should be re-evaluated as additional human-reviewed cases are collected.</p>
+    </section>
 
-      <!-- Right Column: Live Analysis Output -->
-      <div class="lg:col-span-7 space-y-6">
-
-        <!-- Welcome Placeholder -->
-        <div id="placeholderView" class="bg-slate-900 border border-slate-800 border-dashed rounded-2xl p-12 text-center flex flex-col items-center justify-center min-h-[460px]">
-          <div class="w-16 h-16 rounded-2xl bg-slate-800 flex items-center justify-center text-3xl mb-4 text-slate-400">
-            ⚡
-          </div>
-          <h3 class="text-base font-bold text-slate-300">Ready to Triage Inquiries</h3>
-          <p class="text-sm text-slate-500 max-w-md mt-1">
-            Type any customer message or click one of the realistic test scenarios on the left to see intent analysis, human vs. system triage, and grounded reply drafting.
-          </p>
-        </div>
-
-        <!-- Results Container (Hidden Initially) -->
-        <div id="resultsView" class="hidden space-y-6">
-
-          <!-- Card 1: Problem Definition & Escalation Triage -->
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-            <div class="flex items-center justify-between pb-4 border-b border-slate-800">
-              <div>
-                <span class="text-xs uppercase tracking-wider text-slate-400 font-bold">Step 1 & 3: Triage & Routing Decision</span>
-                <h3 class="text-lg font-bold text-white mt-0.5">Problem Definition & Escalation</h3>
-              </div>
-              <div id="decisionBadge"></div>
-            </div>
-
-            <!-- Decision Box -->
-            <div id="decisionBox" class="mt-4 p-4 rounded-xl border flex flex-col gap-2"></div>
-
-            <!-- Intent Badges -->
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4 pt-4 border-t border-slate-800/80 text-xs">
-              <div class="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span class="text-slate-500 block mb-1">Primary Problem Intent</span>
-                <span id="primaryIntentBadge" class="font-semibold text-purple-400"></span>
-              </div>
-              <div class="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span class="text-slate-500 block mb-1">Secondary Intent</span>
-                <span id="secondaryIntentBadge" class="font-semibold text-amber-400"></span>
-              </div>
-              <div class="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span class="text-slate-500 block mb-1">Resolution Channel</span>
-                <span id="targetChannelBadge" class="font-semibold text-blue-400"></span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Card 2: AI Verifier & Supervisor Guardrail -->
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-            <div class="flex items-center justify-between pb-4 border-b border-slate-800">
-              <div>
-                <span class="text-xs uppercase tracking-wider text-purple-400 font-bold">Independent AI Supervisor</span>
-                <h3 class="text-lg font-bold text-white mt-0.5">AI Verifier Agent Feedback</h3>
-              </div>
-              <div id="verifierBadge"></div>
-            </div>
-
-            <!-- Verifier Feedback Body -->
-            <div id="verifierFeedbackBox" class="mt-4 p-4 rounded-xl border"></div>
-
-            <div class="mt-3 p-3 bg-slate-950/80 rounded-xl border border-slate-800/80 text-xs text-slate-400 flex items-start gap-2.5">
-              <span class="text-amber-400 font-bold shrink-0">🛡️ Fail-Safe Protocol:</span>
-              <span class="leading-relaxed">If <strong>either</strong> the Primary Engine <strong>OR</strong> the AI Verifier flags the issue as critical, it is immediately escalated to a human specialist. If the Verifier is offline, the system safely relies solely on the Primary Engine.</span>
-            </div>
-          </div>
-
-          <!-- Card 3: Grounded Drafted Reply -->
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-            <div class="flex items-center justify-between mb-3">
-              <div>
-                <span class="text-xs uppercase tracking-wider text-slate-400 font-bold">Step 2: Grounded Generation</span>
-                <h3 class="text-lg font-bold text-white mt-0.5">Drafted Support Reply</h3>
-              </div>
-              <span class="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-400 border border-slate-700">Official Brand Voice</span>
-            </div>
-
-            <div class="bg-slate-950 border border-slate-800 rounded-xl p-5 relative">
-              <div class="flex items-start space-x-3 mb-3">
-                <div class="w-8 h-8 rounded-full bg-amber-500 flex items-center justify-center text-slate-950 font-black text-sm">a</div>
-                <div>
-                  <div class="text-sm font-bold text-white flex items-center gap-1.5">
-                    Amazon Help
-                    <svg class="w-4 h-4 text-blue-400 fill-current" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>
-                  </div>
-                  <div class="text-xs text-slate-500">@AmazonHelp · Official Response</div>
-                </div>
-              </div>
-              <p id="draftedReplyText" class="text-sm text-slate-200 leading-relaxed font-normal"></p>
-            </div>
-          </div>
-
-          <!-- Card 3: Historical Grounding Evidence -->
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-            <div class="flex items-center justify-between mb-4">
-              <h3 class="text-sm font-bold uppercase tracking-wider text-slate-400">Historical Grounding Evidence (Retrieved Cases)</h3>
-              <span class="text-xs text-slate-500">Corpus Grounding</span>
-            </div>
-            <div id="historicalCasesContainer" class="space-y-3"></div>
-          </div>
-
-          <!-- Card 4: Baseline Comparison -->
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-            <h3 class="text-sm font-bold uppercase tracking-wider text-slate-400 mb-4">Baseline Model Comparisons</h3>
-            <div class="space-y-3 text-xs">
-              <div class="p-3 bg-slate-950 rounded-xl border border-slate-800">
-                <span class="font-bold text-slate-400 block mb-1">Baseline 1: Trivial Canned Template</span>
-                <p id="cannedBaselineText" class="text-slate-300"></p>
-              </div>
-              <div class="p-3 bg-slate-950 rounded-xl border border-slate-800">
-                <span class="font-bold text-slate-400 block mb-1">Baseline 2: Simple 1-NN Verbatim Retrieval</span>
-                <p id="retrievalBaselineText" class="text-slate-300"></p>
-              </div>
-            </div>
-          </div>
-
-        </div>
-
-      </div>
-
-    </div>
-  </main>
-
-  <!-- Footer -->
-  <footer class="border-t border-slate-800 bg-slate-950 py-6 text-center text-xs text-slate-500 mt-auto">
-    Hiver SDE Intern Take-Home Project · Built for Amazon Customer Support on Twitter (@AmazonHelp)
-  </footer>
+    <footer>Customer Comment Triage · TF-IDF + Logistic Regression · Human-reviewed benchmark</footer>
+  </div>
 
   <script>
-    const form = document.getElementById('inquiryForm');
-    const customerText = document.getElementById('customerText');
+    const form = document.getElementById('triageForm');
+    const textArea = document.getElementById('commentText');
     const submitBtn = document.getElementById('submitBtn');
-    const btnText = document.getElementById('btnText');
-    const btnSpinner = document.getElementById('btnSpinner');
-    const placeholderView = document.getElementById('placeholderView');
-    const resultsView = document.getElementById('resultsView');
+    const errorBox = document.getElementById('errorBox');
+    const charCount = document.getElementById('charCount');
 
-    // Preset buttons
-    document.querySelectorAll('.preset-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        customerText.value = btn.dataset.text;
-        form.dispatchEvent(new Event('submit'));
+    textArea.addEventListener('input', () => {
+      charCount.textContent = textArea.value.length + ' / 5,000';
+    });
+
+    document.querySelectorAll('.sample').forEach(button => {
+      button.addEventListener('click', () => {
+        textArea.value = button.dataset.text || '';
+        textArea.dispatchEvent(new Event('input'));
+        textArea.focus();
       });
     });
 
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const text = customerText.value.trim();
-      if (!text) return;
+    function addText(parent, tag, className, text) {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      element.textContent = text == null ? '' : String(text);
+      parent.appendChild(element);
+      return element;
+    }
 
-      // Show loading state
+    function renderCases(cases) {
+      const container = document.getElementById('matchedCases');
+      container.replaceChildren();
+
+      cases.forEach(item => {
+        const card = document.createElement('article');
+        card.className = 'case';
+        const head = document.createElement('div');
+        head.className = 'case-head';
+        addText(head, 'span', 'case-id', 'Curated case ' + item.case_id);
+        const isHuman = item.gold_decision === 'HUMAN_HANDLE';
+        addText(head, 'span', 'case-label ' + (isHuman ? 'human' : 'ai'), isHuman ? 'HUMAN HANDLE' : 'AI HANDLE');
+        card.appendChild(head);
+        addText(card, 'p', 'case-text', item.comment);
+        addText(card, 'div', 'case-sim', 'Cosine similarity: ' + Number(item.similarity).toFixed(3));
+        container.appendChild(card);
+      });
+    }
+
+    function renderResult(data) {
+      document.getElementById('placeholder').classList.add('hidden');
+      document.getElementById('resultView').classList.remove('hidden');
+
+      const isHuman = data.decision === 'HUMAN_HANDLE';
+      const card = document.getElementById('decisionCard');
+      card.className = 'decision ' + (isHuman ? 'human' : 'ai');
+      document.getElementById('decisionIcon').textContent = isHuman ? '↗' : '✓';
+      document.getElementById('decisionText').textContent = data.decision_label.toUpperCase();
+      document.getElementById('decisionReason').textContent = data.reason;
+      document.getElementById('benchmarkSize').textContent = data.benchmark_size + ' labelled examples';
+      document.getElementById('humanScore').textContent = (data.human_risk_score * 100).toFixed(1) + '%';
+      document.getElementById('nearestSimilarity').textContent = Number(data.nearest_case_similarity).toFixed(3);
+      document.getElementById('neighborVote').textContent = (data.nearest_cases_human_share * 100).toFixed(1) + '%';
+      document.getElementById('policyNote').textContent =
+        'Decision policy: ' + data.decision_policy +
+        '. The model score is an uncalibrated risk score, not a guaranteed probability. ' +
+        (data.safety_override ? 'Safety override: ' + data.safety_override : 'No safety override triggered.');
+      renderCases(data.matched_cases || []);
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const text = textArea.value.trim();
+      errorBox.classList.add('hidden');
+      if (!text) {
+        errorBox.textContent = 'Please enter a customer comment.';
+        errorBox.classList.remove('hidden');
+        return;
+      }
+
       submitBtn.disabled = true;
-      btnText.textContent = "Analyzing...";
-      btnSpinner.classList.remove('hidden');
+      submitBtn.textContent = 'Analyzing curated cases…';
 
       try {
-        const response = await fetch('/api/process', {
+        const response = await fetch('/api/triage', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text })
         });
-
-        if (!response.ok) throw new Error("Failed to process inquiry");
-        const data = await response.json();
-
-        // Render Results
-        renderResults(data);
-
-        placeholderView.classList.add('hidden');
-        resultsView.classList.remove('hidden');
-      } catch (err) {
-        alert("Error analyzing inquiry: " + err.message);
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || 'Triage request failed.');
+        renderResult(payload);
+      } catch (error) {
+        errorBox.textContent = error.message || 'Could not classify this comment.';
+        errorBox.classList.remove('hidden');
       } finally {
         submitBtn.disabled = false;
-        btnText.textContent = "Process Inquiry";
-        btnSpinner.classList.add('hidden');
+        submitBtn.textContent = 'Classify comment →';
       }
     });
-
-    function renderResults(res) {
-      // 1. Badges & Intents
-      document.getElementById('primaryIntentBadge').textContent = res.intent;
-      document.getElementById('secondaryIntentBadge').textContent = res.secondary_intent || 'None';
-      document.getElementById('targetChannelBadge').textContent = res.target_channel;
-
-      // 2. Escalation Decision
-      const esc = res.escalation;
-      const isEscalate = esc.decision === 'ESCALATE';
-
-      const badgeElem = document.getElementById('decisionBadge');
-      if (isEscalate) {
-        badgeElem.innerHTML = `<span class="px-3 py-1 rounded-full bg-red-500/10 text-red-400 border border-red-500/20 font-bold text-xs flex items-center gap-1.5">
-          <span class="w-2 h-2 rounded-full bg-red-400 animate-ping"></span>
-          ESCALATE TO HUMAN
-        </span>`;
-      } else {
-        badgeElem.innerHTML = `<span class="px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold text-xs flex items-center gap-1.5">
-          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-          SYSTEM AUTO-HANDLE
-        </span>`;
-      }
-
-      const boxElem = document.getElementById('decisionBox');
-      const boxColor = isEscalate ? 'border-red-500/30 bg-red-500/5' : 'border-emerald-500/30 bg-emerald-500/5';
-      const headingColor = isEscalate ? 'text-red-400' : 'text-emerald-400';
-
-      boxElem.className = `p-4 rounded-xl border ${boxColor}`;
-      boxElem.innerHTML = `
-        <div class="flex items-center justify-between">
-          <span class="font-bold text-sm ${headingColor}">
-            ${isEscalate ? '🚨 Requires Human Agent Escalation' : '🤖 Safe for Autonomous Handling'}
-          </span>
-          <span class="text-xs text-slate-400">Confidence: <strong>${Math.round(esc.confidence * 100)}%</strong> | Risk: <strong>${esc.risk_level}</strong> | Priority: <strong>${esc.priority}</strong></span>
-        </div>
-        <p class="text-xs text-slate-300 mt-1 leading-relaxed">
-          <strong>Stated Reason:</strong> ${esc.reason}
-        </p>
-        <div class="text-xs text-slate-400 mt-1">
-          <strong>Assigned Team:</strong> <span class="text-amber-400">${esc.suggested_team}</span>
-        </div>
-      `;
-
-      // 2.5 AI Verifier Feedback Rendering
-      const verifier = res.verifier_audit || {};
-      const verifierOnline = verifier.verifier_online === true;
-      const verifierBadge = document.getElementById('verifierBadge');
-      const verifierBox = document.getElementById('verifierFeedbackBox');
-
-      if (verifierOnline) {
-        verifierBadge.innerHTML = `<span class="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>Online (${verifier.provider || 'Gemini'})</span>`;
-
-        const isVerifierEscalate = (verifier.final_escalation === 'ESCALATE' || verifier.override_escalation === true);
-        const vBoxBorder = isVerifierEscalate ? 'border-amber-500/30 bg-amber-500/5' : 'border-emerald-500/30 bg-emerald-500/5';
-        const vTextColor = isVerifierEscalate ? 'text-amber-400' : 'text-emerald-400';
-
-        verifierBox.className = `mt-4 p-4 rounded-xl border ${vBoxBorder}`;
-        verifierBox.innerHTML = `
-          <div class="flex items-center justify-between text-xs mb-2">
-            <span class="font-bold ${vTextColor}">
-              ${isVerifierEscalate ? '⚠️ Critical Escalation Recommended / Verified' : '✅ Verified Safe for Autonomous Self-Service'}
-            </span>
-            <span class="text-slate-400">Verified Intent: <strong class="text-purple-300">${verifier.verified_intent || res.intent}</strong></span>
-          </div>
-          <p class="text-xs text-slate-200 leading-relaxed">
-            <strong>Supervisor Assessment:</strong> ${verifier.critique || 'Actions verified against Amazon support policies.'}
-          </p>
-        `;
-      } else {
-        verifierBadge.innerHTML = `<span class="px-3 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/30 flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-rose-400"></span>Verifier Agent Offline</span>`;
-        verifierBox.className = 'mt-4 p-4 rounded-xl border border-rose-900/30 bg-slate-950/80';
-        verifierBox.innerHTML = `
-          <div class="flex items-center gap-2 text-xs font-semibold text-rose-400 mb-1.5">
-            <span class="w-2 h-2 rounded-full bg-rose-500"></span>
-            AI Verifier Agent Inactive / Unavailable
-          </div>
-          <p class="text-xs text-slate-400 leading-relaxed">
-            ${verifier.critique || 'The AI Verifier agent is currently offline or unconfigured. The system is operating in fail-safe standalone mode, and the resolution above is determined solely on the basis of the Primary Engine.'}
-          </p>
-        `;
-      }
-
-      // 3. Drafted Reply
-      document.getElementById('draftedReplyText').textContent = res.drafted_reply;
-
-      // 4. Historical Grounding Cases
-      const casesContainer = document.getElementById('historicalCasesContainer');
-      casesContainer.innerHTML = '';
-      if (res.historical_cases && res.historical_cases.length > 0) {
-        res.historical_cases.forEach((c, idx) => {
-          const caseEl = document.createElement('div');
-          caseEl.className = 'p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs space-y-1.5';
-          caseEl.innerHTML = `
-            <div class="flex justify-between items-center text-slate-500">
-              <span class="font-semibold text-slate-400">Historical Case #${idx + 1} (Intent: ${c.intent})</span>
-              <span class="text-cyan-400 font-mono">Similarity: ${c.similarity.toFixed(3)}</span>
-            </div>
-            <div class="text-slate-300"><strong>Customer:</strong> "${c.customer_text}"</div>
-            <div class="text-emerald-400"><strong>Amazon Reply:</strong> "${c.brand_text}"</div>
-          `;
-          casesContainer.appendChild(caseEl);
-        });
-      }
-
-      // 5. Baselines
-      document.getElementById('cannedBaselineText').textContent = res.trivial_baseline_reply;
-      document.getElementById('retrievalBaselineText').textContent = res.retrieval_baseline_reply;
-    }
   </script>
 </body>
 </html>
 """
 
-@app.route("/")
+
+@app.route("/", methods=["GET"])
 def index():
-    return render_template_string(HTML_TEMPLATE)
+    metrics = triage_model.cv_metrics
+    return render_template_string(
+        HTML_TEMPLATE,
+        benchmark_size=len(triage_model.texts),
+        metrics={
+            "accuracy_pct": f"{metrics['accuracy'] * 100:.1f}%",
+            "human_recall_pct": f"{metrics['human_recall'] * 100:.1f}%",
+            "dangerous_miss_pct": f"{metrics['dangerous_auto_handle_rate'] * 100:.1f}%",
+            "human_f1_pct": f"{metrics['human_f1'] * 100:.1f}%",
+            "evaluation_method": metrics["evaluation_method"],
+        },
+    )
 
-@app.route("/api/process", methods=["POST"])
-def process():
-    data = request.get_json() or {}
-    text = data.get("text", "").strip()
-    if not text:
-        return jsonify({"error": "No query text provided"}), 400
 
-    result = agent.process_message(text)
-    return jsonify(result.model_dump())
+@app.route("/api/triage", methods=["POST"])
+def classify_comment():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
 
-@app.route("/report")
-def report():
-    # Render REPORT.md as readable HTML
-    report_path = PROJECT_ROOT / "REPORT.md"
-    if not report_path.exists():
-        return "Report not found", 404
-    content = report_path.read_text(encoding="utf-8")
-    return f"""
-    <!DOCTYPE html>
-    <html><head><title>Technical Report</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <script src="https://cdn.tailwindcss.com"></script>
-    </head>
-    <body class="bg-slate-950 text-slate-100 p-8 max-w-4xl mx-auto font-sans leading-relaxed">
-    <a href="/" class="text-amber-400 underline mb-4 inline-block">&larr; Back to Live Agent Dashboard</a>
-    <pre class="whitespace-pre-wrap font-sans text-sm text-slate-300">{content}</pre>
-    </body></html>
-    """
+    text = payload.get("text")
+    if not isinstance(text, str):
+        return jsonify({"error": "'text' must be a string."}), 400
 
-if __name__ == '__main__':
-    port = int(os.environ.get("PORT", 5000))
-    print(f"\n========================================================")
-    print(f"🚀 Amazon AI Support Agent Web UI running on:")
-    print(f"   http://127.0.0.1:{port} or http://localhost:{port}")
-    print(f"========================================================\n")
+    try:
+        result = triage_model.classify(text)
+        return jsonify(result)
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    except Exception:
+        app.logger.exception("Comment triage failed.")
+        return jsonify({"error": "Could not classify this comment. Check the server log."}), 500
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify(
+        {
+            "status": "ok",
+            "benchmark_cases": len(triage_model.texts),
+            "labels": triage_model.label_counts,
+            "model": "tfidf-logistic-regression",
+        }
+    )
+
+
+@app.errorhandler(413)
+def request_too_large(_error):
+    return jsonify({"error": "Request is too large."}), 413
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "5000"))
     app.run(host="0.0.0.0", port=port, debug=False)
