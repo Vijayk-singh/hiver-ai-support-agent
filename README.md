@@ -182,3 +182,32 @@ curl -X POST http://localhost:5000/api/process \
 ## 📄 Technical Report
 
 For full problem framing, failure mode analysis, headline number critiques, and the 12-item decision log, see [`REPORT.md`](REPORT.md).
+
+---
+
+## Case History and Human Review
+
+The web application now keeps a local record of processed support cases and allows a reviewer to record whether the suggested decision was correct. SQLite is used so the demo works locally without a separate database server.
+
+### API additions
+
+- `GET /api/cases?limit=20`: returns recent cases and their latest review outcome.
+- `POST /api/cases/<case_id>/feedback`: records a review. The JSON body accepts `outcome` (`CORRECT`, `INCORRECT`, or `NEEDS_HUMAN`), optional `reviewer`, and optional `notes`.
+- `POST /api/process`: continues to run the existing AI pipeline and now returns a `case_id` when the local history write succeeds.
+
+Example feedback request:
+
+```bash
+curl -X POST http://localhost:5000/api/cases/1/feedback \
+  -H "Content-Type: application/json" \
+  -d '{"outcome":"NEEDS_HUMAN","reviewer":"analyst-1","notes":"Please verify the account issue."}'
+```
+
+The database file is created locally at `data/support_agent.db` and is excluded from Git. The storage layer uses parameterized SQL and foreign-key constraints. Run its tests with:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The current demo database is SQLite. For an Oracle Database implementation, the persistence methods can be adapted to Oracle SQL and PL/SQL; this repository does not claim an Oracle Cloud deployment.
+
