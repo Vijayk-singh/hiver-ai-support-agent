@@ -286,14 +286,20 @@ class GoldenCaseTriage:
             human_index = classes.index(HUMAN_HANDLE)
 
             for row_number, original_index in enumerate(test_indices):
-                p_human = float(probabilities[row_number][human_index])
+                model_human_score = float(probabilities[row_number][human_index])
                 similarities = cosine_similarity(
                     test_matrix[row_number], train_matrix
                 ).ravel()
                 max_similarity = float(similarities.max()) if len(similarities) else 0.0
+                neighbor_human_share, _ = self._neighbor_human_share(
+                    similarities, train_labels, top_k=3
+                )
+                combined_human_risk = (
+                    0.70 * model_human_score + 0.30 * neighbor_human_share
+                )
                 override = self._safety_override(test_texts[row_number])
                 decision, _ = self._route(
-                    p_human, max_similarity, coverage, override
+                    combined_human_risk, max_similarity, coverage, override
                 )
                 predictions[int(original_index)] = decision
 
@@ -350,13 +356,18 @@ class GoldenCaseTriage:
             raise ValueError("Comment is too long. Maximum length is 5,000 characters.")
 
         probabilities = self.model.predict_proba([text])[0]
-        human_risk_score = float(probabilities[self.class_index[HUMAN_HANDLE]])
+        model_human_score = float(probabilities[self.class_index[HUMAN_HANDLE]])
         ai_score = float(probabilities[self.class_index[AI_HANDLE]])
 
         query_matrix = self.feature_transformer.transform([text])
         similarities = cosine_similarity(query_matrix, self.training_matrix).ravel()
         neighbor_human_share, neighbor_indices = self._neighbor_human_share(
             similarities, self.labels, top_k=top_k
+        )
+        # Blend the global supervised classifier with a similarity-weighted
+        # vote from the closest human-curated examples.
+        human_risk_score = (
+            0.70 * model_human_score + 0.30 * neighbor_human_share
         )
         max_similarity = float(similarities.max()) if len(similarities) else 0.0
         override = self._safety_override(text)
@@ -385,6 +396,7 @@ class GoldenCaseTriage:
             "decision_label": "Human handle" if decision == HUMAN_HANDLE else "AI handle",
             "reason": reason,
             "human_risk_score": round(human_risk_score, 4),
+            "model_human_score": round(model_human_score, 4),
             "ai_handle_score": round(ai_score, 4),
             "nearest_case_similarity": round(max_similarity, 4),
             "nearest_cases_human_share": round(neighbor_human_share, 4),
