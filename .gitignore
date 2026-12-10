@@ -6,3 +6,6 @@ __pycache__/
 data/raw/
 *.log
 scratch/
+
+# Local support case history database
+data/support_agent.db
