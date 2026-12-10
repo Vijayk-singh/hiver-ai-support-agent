@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -30,9 +31,20 @@ def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     return connection
 
 
+@contextmanager
+def _connection(db_path: str | Path | None = None):
+    """Close connections reliably while preserving sqlite transaction handling."""
+    connection = _connect(db_path)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
 def initialize_db(db_path: str | Path | None = None) -> None:
     """Create the interaction and feedback tables if they do not exist."""
-    with _connect(db_path) as connection:
+    with _connection(db_path) as connection:
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS support_cases (
