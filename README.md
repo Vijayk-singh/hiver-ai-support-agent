@@ -1,26 +1,91 @@
-# AI Customer Support Agent for @AmazonHelp
+# Customer Comment Triage App
 
-An end-to-end, production-grade AI Support Agent built for **Amazon Customer Support on Twitter (`@AmazonHelp`)**, developed from real, noisy Twitter customer service conversations (Kaggle Customer Support dataset).
+A small web application that takes a new customer-support comment and recommends **AI_HANDLE** or **HUMAN_HANDLE**. Its binary classifier is trained on the repository's 150 manually curated benchmark cases and returns the nearest labelled examples as evidence. The application runs locally with scikit-learn; it does not need an external LLM API for the routing decision.
 
 ---
 
-## ⚡ Quickstart (Reproduce in Under 5 Minutes)
+## Quickstart
 
-The entire pipeline is self-contained and reproducible without requiring paid API keys or external services.
+The comment-triage app uses the curated benchmark at `data/golden_evaluation_set.csv`. No paid API key is needed for the binary route decision.
 
 ```bash
-# 1. Activate the virtual environment
-source venv/bin/activate
-
-# 2. Launch the interactive Web Dashboard
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 python3 src/app.py
-# Open http://localhost:5000 in your browser to test live customer inquiries!
-
-# 3. Run the evaluation harness on the Golden Benchmark (N = 150)
-python3 src/evaluate.py
+# Open http://localhost:5000
 ```
 
+Run the app tests with:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The older multi-stage agent and its evaluation harness remain available through `src/agent.py` and `src/evaluate.py`.
+
 ---
+
+---
+
+## Comment Triage App (Current Web App)
+
+### What it does
+
+1. A user pastes a new customer comment.
+2. A local TF-IDF feature extractor represents word and character n-grams.
+3. A class-balanced Logistic Regression model estimates whether the comment resembles curated human-escalation cases.
+4. The app retrieves the three most similar curated comments and shows their gold labels.
+5. A safety decision layer routes critical or unfamiliar comments to a human rather than auto-handling them.
+
+### Curated training data
+
+The app reads `data/golden_evaluation_set.csv` and uses:
+- `customer_text` as the input comment
+- `gold_escalation` as the ground-truth binary label
+- `customer_tweet_id` as the case reference
+
+The checked-in benchmark contains **150 usable labelled comments**: **115 `AUTO_HANDLE`** and **35 `ESCALATE`**. The app maps these to `AI_HANDLE` and `HUMAN_HANDLE`, respectively. It does not train on the larger 15,000-pair reply corpus for this binary decision.
+
+### Decision policy
+
+- A safety-pattern match (account compromise, payment fraud/dispute, delivery non-receipt/theft, or legal/time-critical language) routes to `HUMAN_HANDLE`.
+- Comments with similarity below the benchmark's lower-tail coverage threshold route to human review.
+- Otherwise, the classifier's human-risk score and a conservative routing threshold determine the result.
+- The UI shows the score as a **model score**, not a calibrated probability.
+
+This is a decision-support prototype, not a production guarantee. Human-handle routing is the safe fallback for low-coverage comments. The threshold and safety patterns should be reviewed against additional independently labelled comments before deployment in a real support operation.
+
+### API
+
+`POST /api/triage`
+
+Request:
+
+```json
+{"text":"My order says delivered, but I never received the package."}
+```
+
+Response includes:
+- `decision`: `AI_HANDLE` or `HUMAN_HANDLE`
+- `human_risk_score` and `nearest_case_similarity`
+- `reason` and any `safety_override`
+- `matched_cases`: nearest curated comments with their gold labels
+
+`GET /health` reports that the application is running and returns the benchmark size and label counts.
+
+### Validation
+
+At startup the app computes **stratified out-of-fold cross-validation** for the full routing policy and shows decision accuracy, human-case recall, dangerous auto-handle rate and human-route F1. These are internal validation estimates on the 150-case benchmark, not an independent test-set result. The tests under `tests/test_golden_case_triage.py` cover binary output, curated-case retrieval, safety overrides, input validation and evaluation metadata.
+
+### Deployment
+
+For a Render-style Python web service:
+- Build command: `pip install -r requirements.txt`
+- Start command: `gunicorn src.app:app`
+
+The web app uses the repository's benchmark CSV at startup. Keep that file in the deployed repository or configure a different benchmark path in code.
+
 
 ## 🏗️ System Architecture: Maker–Checker Pipeline
 
