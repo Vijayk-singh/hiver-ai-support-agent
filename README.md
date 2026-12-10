@@ -49,10 +49,12 @@ The checked-in benchmark contains **150 usable labelled comments**: **115 `AUTO_
 
 ### Decision policy
 
+- The supervised classifier contributes 70% of the human-risk score.
+- The three nearest curated cases contribute the remaining 30%, using similarity-weighted gold labels.
 - A safety-pattern match (account compromise, payment fraud/dispute, delivery non-receipt/theft, or legal/time-critical language) routes to `HUMAN_HANDLE`.
 - Comments with similarity below the benchmark's lower-tail coverage threshold route to human review.
-- Otherwise, the classifier's human-risk score and a conservative routing threshold determine the result.
-- The UI shows the score as a **model score**, not a calibrated probability.
+- A combined score at or near the conservative 0.45 threshold routes to a human.
+- The UI shows the combined score as an **uncalibrated model/retrieval score**, not a calibrated probability.
 
 This is a decision-support prototype, not a production guarantee. Human-handle routing is the safe fallback for low-coverage comments. The threshold and safety patterns should be reviewed against additional independently labelled comments before deployment in a real support operation.
 
@@ -87,7 +89,7 @@ For a Render-style Python web service:
 The web app uses the repository's benchmark CSV at startup. Keep that file in the deployed repository or configure a different benchmark path in code.
 
 
-## 🏗️ System Architecture: Maker–Checker Pipeline
+## Legacy Full-Agent Architecture: Maker–Checker Pipeline
 
 The system uses a two-tier safety architecture to guarantee reliable, policy-grounded resolutions while preventing high-risk customer failures:
 
@@ -124,6 +126,10 @@ The system uses a two-tier safety architecture to guarantee reliable, policy-gro
                      ──► ESCALATE TO HUMAN SPECIALIST
 ```
 
+### Legacy multi-stage agent (CLI)
+
+The previous full-agent workflow is still available in the source modules and CLI. The current Flask web app focuses on the binary human-vs-AI routing problem described above.
+
 ### The Three Core Tasks
 
 1. **Intent Classification (`src/classify_intents.py`):**
@@ -139,7 +145,7 @@ The system uses a two-tier safety architecture to guarantee reliable, policy-gro
 
 ---
 
-## 📊 Empirical Evaluation Results
+## Legacy Full-Agent Evaluation Results (separate from the current web app)
 
 Evaluated on the **Golden Evaluation Set ($N = 150$ curated, human-annotated cases)**:
 
