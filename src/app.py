@@ -182,7 +182,7 @@ HTML_TEMPLATE = """
           </div>
 
           <div class="metrics">
-            <div class="metric"><b id="humanScore">—</b><span>Human-risk model score</span></div>
+            <div class="metric"><b id="humanScore">—</b><span>Combined human-risk score</span></div>
             <div class="metric"><b id="nearestSimilarity">—</b><span>Nearest-case similarity</span></div>
             <div class="metric"><b id="neighborVote">—</b><span>Human share of top matches</span></div>
           </div>
@@ -279,7 +279,7 @@ HTML_TEMPLATE = """
       document.getElementById('neighborVote').textContent = (data.nearest_cases_human_share * 100).toFixed(1) + '%';
       document.getElementById('policyNote').textContent =
         'Decision policy: ' + data.decision_policy +
-        '. The model score is an uncalibrated risk score, not a guaranteed probability. ' +
+        '. The combined model/retrieval score is uncalibrated; it is not a guaranteed probability. ' +
         (data.safety_override ? 'Safety override: ' + data.safety_override : 'No safety override triggered.');
       renderCases(data.matched_cases || []);
     }
